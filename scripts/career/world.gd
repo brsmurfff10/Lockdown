@@ -2701,9 +2701,21 @@ func accept_offer(i: int) -> String:
 
 
 func decline_offer(i: int) -> String:
-	if free_agency and offers.size() <= 1:
-		return "You need a club: this is your last offer"
+	if i < 0 or i >= offers.size():
+		return "Offer gone"
 	offers.remove_at(i)
+	if free_agency and offers.is_empty():
+		stay_free_agent()
+	return ""
+
+
+## Contract over and none of the offers appeal: leave the club and go it alone
+## (showmatches, trials, stand-in calls; offers can still come later).
+func stay_free_agent() -> String:
+	if not free_agency:
+		return "You're not a free agent"
+	offers.clear()
+	soc().release_user("", false, true)
 	return ""
 
 

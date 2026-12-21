@@ -215,8 +215,20 @@ func _ready() -> void:
 	_check(w.advance_week() == "free_agency", "can't advance until you pick a club")
 	while w.offers.size() > 1:
 		w.decline_offer(0)
-	_check(w.decline_offer(0) != "", "can't decline your last offer")
 	_check(w.accept_offer(0) == "" and not w.free_agency, "joined %s as a free agent" % w.user_team().team_name)
+	# Turning every offer down: no club, showmatches, and the season goes on.
+	var fa_club := w.user_team()
+	var fa_wallet := w.wallet
+	w._start_free_agency(fa_club)
+	while not w.offers.is_empty():
+		w.decline_offer(0)
+	_check(w.teamless and not w.free_agency and not fa_club.roster.has(p) and w.wallet == fa_wallet,
+		"declined every offer: free agent with no club, no severance")
+	_check(w.soc().can_showmatch() == "", "can play showmatches without a club")
+	_check(w.advance_week() != "free_agency", "the season goes on without a club")
+
+	w._add_offer(w.team_index(fa_club), "test offer", true)
+	_check(w.accept_offer(w.offers.size() - 1) == "" and not w.teamless, "signed again from no club (%s)" % w.user_team().team_name)
 
 	# --- Goals and perks.
 	p.season_stats["k"] = 999

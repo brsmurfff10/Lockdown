@@ -1336,6 +1336,11 @@ const VIEW_LIGHT_SCALE := 12.0 ## 256px * 12 = 3072px across: covers the free-lo
 const ALLY_LIGHT_SCALE := 7.0
 
 var _cone_cache := {}
+## Sharp cone: 768px * 4 = the same 3072px across, at 4 world px per texel
+## (the old 12 px texels smeared the edge), cut hard at your sight range.
+const SHARP_TEX_SIZE := 768
+const SHARP_SCALE := 4.0
+static var _sharp_cache := {}
 
 
 func _build_fog() -> void:
@@ -1369,11 +1374,26 @@ func sees(viewer: Unit, target: Unit) -> bool:
 func on_users_screen(viewer: Unit, target: Unit) -> bool:
 	if target != user_unit or Game.autoplay or camera == null or not target.data.is_user:
 		return true
-	var half := get_viewport().get_visible_rect().size / 2.0 / camera.zoom
+	var vp := get_viewport().get_visible_rect().size
+	var half := vp / 2.0 / camera.zoom
 	var c := camera.get_screen_center_position()
 	var p := viewer.global_position
-	var margin := Unit.RADIUS * 0.5 # Half their body poking onto the screen counts.
-	return absf(p.x - c.x) < half.x + margin and absf(p.y - c.y) < half.y + margin
+	if Game.ab_flag("old_offscreen"):
+		var margin := Unit.RADIUS * 0.5 # Half their body poking onto the screen counts.
+		return absf(p.x - c.x) < half.x + margin and absf(p.y - c.y) < half.y + margin
+	# Where you can actually see them: not under the score bar along the top,
+	# the vitals / ammo panels in the bottom corners or the hint line, and
+	# with most of their body on screen (not a sliver at the edge).
+	var z := camera.zoom.x
+	var body := Unit.RADIUS * 0.4 * z # Most of the body on screen, not a sliver.
+	var sp := (p - c) * z + vp / 2.0
+	if not Rect2(Vector2.ZERO, vp).grow(-body).has_point(sp):
+		return false
+	if hud != null:
+		for r: Rect2 in hud.covered_rects():
+			if r.grow(body).has_point(sp):
+				return false
+	return true
 
 
 func fov_half_degrees(u: Unit) -> float:
@@ -1402,6 +1422,34 @@ func _cone_texture(half_deg: float, scale: float) -> Texture2D:
 			img.set_pixel(x, y, Color(1, 1, 1, maxf(cone, near) * radial))
 	var tex := ImageTexture.create_from_image(img)
 	_cone_cache[key] = tex
+	return tex
+
+
+## The vision light with a hard edge: a one-texel anti-aliased line where the
+## cone (and the sight range) ends, nothing faded. What's lit is what you see.
+func _sharp_cone(half_deg: float, reach: float) -> Texture2D:
+	var key := "%d_%d" % [int(round(half_deg)), int(round(reach / 10.0))]
+	if _sharp_cache.has(key):
+		return _sharp_cache[key]
+	var size := SHARP_TEX_SIZE
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var c := Vector2(size, size) / 2.0
+	var r_cut := minf(reach / SHARP_SCALE, size / 2.0 - 1.0)
+	var near_px := NEAR_VISION / SHARP_SCALE
+	var half := deg_to_rad(half_deg)
+	for y in size:
+		for x in size:
+			var v := Vector2(x + 0.5, y + 0.5) - c
+			var d := v.length()
+			if d > r_cut + 1.0:
+				continue
+			var radial := clampf(r_cut - d + 0.5, 0.0, 1.0)
+			# Angular edge one texel wide at this distance (anti-aliasing only).
+			var cone := clampf((half - absf(v.angle())) * maxf(d, 1.0) + 0.5, 0.0, 1.0)
+			var near := clampf(near_px - d + 0.5, 0.0, 1.0)
+			img.set_pixel(x, y, Color(1, 1, 1, maxf(cone, near) * radial))
+	var tex := ImageTexture.create_from_image(img)
+	_sharp_cache[key] = tex
 	return tex
 
 
@@ -1734,6 +1782,8 @@ func _update_fog(delta: float) -> void:
 		if u.side != viewer.side and not match_over:
 			if u.alive:
 				show = sees(viewer, u)
+				if not show and viewer.alive and not Game.ab_flag("old_offscreen") and u.since_shot < 0.6 						and on_users_screen(u, viewer) and has_line_of_sight(viewer.global_position, u.global_position):
+					show = true # Their muzzle flash: you see who's shooting.
 			else:
 				# Bodies: once you've seen them, or when there's a clear line to them.
 				show = u.modulate.a > 0.5 or (viewer.global_position.distance_to(u.global_position) < viewer.data.sight_range() 						and has_line_of_sight(viewer.global_position, u.global_position))
@@ -1744,7 +1794,12 @@ func _update_fog(delta: float) -> void:
 
 
 func _aim_light(l: PointLight2D, u: Unit, scale: float) -> void:
-	l.texture = _cone_texture(fov_half_degrees(u), scale)
+	if Game.ab_flag("old_fog"):
+		l.texture = _cone_texture(fov_half_degrees(u), scale)
+	else:
+		l.texture = _sharp_cone(fov_half_degrees(u), u.data.sight_range())
+		l.texture_scale = SHARP_SCALE
+		l.shadow_filter_smooth = 0.0 # Wall shadows crisp too.
 	l.global_position = u.global_position
 	l.rotation = u.aim_dir.angle()
 	l.enabled = true

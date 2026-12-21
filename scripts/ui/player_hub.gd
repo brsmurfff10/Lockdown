@@ -14,6 +14,7 @@ var _ticker: NewsTicker
 var _league_view := -1
 var _train_pick: OptionButton
 var _intensity := "Normal"
+var _train_key := "" ## Stat picked in the Training dropdown (kept across page rebuilds).
 var _hist_tab := "Season review"
 var _stats_state := {"tab": "Leaders", "league": -1, "query": ""}
 var _hist_review := -1
@@ -776,6 +777,8 @@ func _training() -> void:
 		_train_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		for k: String in PlayerData.STAT_KEYS:
 			_train_pick.add_item(PlayerData.STAT_NAMES[k] + ("  (specialty)" if w.specialty != "" and (World.SPECIALTIES[w.specialty] as Array).has(k) else ""))
+		_train_pick.selected = maxi(0, PlayerData.STAT_KEYS.find(_train_key))
+		_train_pick.item_selected.connect(func(i: int) -> void: _train_key = PlayerData.STAT_KEYS[i])
 		row.add_child(_train_pick)
 		tc.add_child(row)
 		var ir := UI.hbox(8)
@@ -874,7 +877,8 @@ func _career() -> void:
 	var page := UI.vbox(14)
 	_content.add_child(UI.scroll(page))
 	if w.free_agency:
-		_banner(page, "Free agent: accept one of the offers below to join a club. Moves are allowed now.", UI.WARN)
+		_banner(page, "Free agent: accept one of the offers below to join a club, or turn them all down and play showmatches until something better comes.", UI.WARN,
+			"Stay a free agent", func() -> void: _act(w.stay_free_agent(), "You're a free agent with no club. Showmatches and trials are on this page."))
 	if w.teamless or soc_needs_card():
 		_comeback_card(page)
 	var cols := UI.hbox(14)
@@ -1251,16 +1255,20 @@ func _llm_next() -> void:
 	var j: Dictionary = _llm_queue.pop_front()
 	var msg: Dictionary = j.msg
 	var hist: Array = w.soc().llm_history(j.th, msg) if j.has("th") else []
+	var stance := String(j.get("stance", ""))
 	_llm.chat(String(j.system), String(j.user), func(t: String) -> void:
-		if t != "":
-			msg.text = t
+		# The model's words only if they fit the stance (no polite trash talk,
+		# no refusals); otherwise the game's own line stays.
+		var styled := t if Game.ab_flag("old_llm") or t == "" else ChatText.llm_style(t, stance, String(j.get("voice", "pro")))
+		if t != "" and (Game.ab_flag("old_llm") or (ChatText.llm_ok(t, stance.replace("angry", "laugh")) and ChatText.llm_ok(styled, stance))):
+			msg.text = styled
 			msg.llm = true
 		msg.erase("pending")
 		Game.save_player_career_soon()
 		if is_inside_tree():
 			if _page == "Feed" and _llm_queue.is_empty():
 				_show(_page)
-			_llm_next(), 60, hist)
+			_llm_next(), 40 if stance in ChatText.TRASH_STANCES else 60, hist)
 
 
 var _feed_shown := -1 ## Feed entries visible at the last build (new replies landing trigger a rebuild).

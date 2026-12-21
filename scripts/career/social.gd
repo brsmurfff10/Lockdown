@@ -365,19 +365,22 @@ static func _reasons_text(reasons: Array) -> String:
 
 
 ## Mid-season release: you leave the club and become a free agent with no team.
-func release_user(why: String, bad_terms: bool = true) -> void:
+## `expired`: your contract ran out and you turned the offers down (no
+## severance, no bad blood, different news).
+func release_user(why: String, bad_terms: bool = true, expired: bool = false) -> void:
 	var me := w.user_player
 	if me == null or w.teamless or w.retired:
 		return
 	var t := w.user_team()
 	var idx := w.team_index(t)
-	var severance := me.salary * (2 if me.contract_until > w.season or w.week < 20 else 1)
+	var severance := 0 if expired else me.salary * (2 if me.contract_until > w.season or w.week < 20 else 1)
 	w.wallet += severance
 	on_club_change(t, null, bad_terms)
 	t.roster.erase(me)
 	w._refill_roster(t)
 	t.sort_roster()
 	w.teamless = true
+	w.free_agency = false
 	w.user_team_idx = idx
 	me.salary = 0
 	me.bench_weeks = 0
@@ -403,6 +406,10 @@ func release_user(why: String, bad_terms: bool = true) -> void:
 		if not bool(m.done) and String(m.kind) in ["bench", "contract", "sold", "role", "teammate", "dressing", "warning", "budget", "media"]:
 			m.done = true
 			m.result = "You've left the club."
+	if expired:
+		w._news("FREE AGENT: you turned down every offer and left %s. No club for now: showmatches, trials and stand-in calls (Career) until the right offer comes." % t.team_name)
+		w._post(World.OUTLET_HANDLES.pick_random(), "%s turns down every offer and stays a free agent after leaving %s." % [me.player_name, t.team_name], "press", 1.5)
+		return
 	w._news("RELEASED: %s have let you go%s. You're a free agent with no club." % [t.team_name, (" (%s)" % why) if why != "" else ""])
 	w._wire("%s release %s" % [t.team_name, me.player_name], "bad")
 	w._post(World.OUTLET_HANDLES.pick_random(), "%s and %s part ways mid-season." % [t.team_name, me.player_name], "press", 2.0)
@@ -991,8 +998,13 @@ func _bot_say(th: Dictionary, p: PlayerData, ln: Array, intent: String, stance: 
 	th.unread = int(th.unread) + 1
 	if llm_on:
 		m["pending"] = true
-		llm_jobs.append({"msg": m, "th": th, "system": ChatText.llm_system(_llm_ctx(p, ("hostile_flame" if intent == "flame" and stance == "hostile" else stance) if stance != "" else intent, who_override != "")),
-			"user": _llm_user(th, intent), "fallback": text, "intent": intent})
+		var st := ("hostile_flame" if intent == "flame" and stance == "hostile" else stance) if stance != "" else intent
+		var ctx := _llm_ctx(p, st, who_override != "")
+		ctx["example"] = text
+		if st in ChatText.TRASH_STANCES:
+			ctx["examples"] = ChatText.trash_examples(w.rng, 3)
+		llm_jobs.append({"msg": m, "th": th, "system": ChatText.llm_system(ctx),
+			"user": _llm_user(th, intent), "fallback": text, "intent": intent, "stance": st, "voice": String(ctx.get("voice", "pro"))})
 		_cap_jobs()
 	return m
 
