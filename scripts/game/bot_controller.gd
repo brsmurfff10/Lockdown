@@ -45,7 +45,7 @@ const TRAIL_INTERVAL := 0.3
 const TRAIL_SIZE := 14
 const MEMORY_TTL := 8.0 ## Seconds until a contact is forgotten.
 const WALK_FRAC := 0.6 ## Quiet walking speed (running = audible above Unit.RUN_FRAC).
-const BAD_RELOAD_RATE := 0.05 ## Per second, before skill scaling: reloading on a live angle (a human mistake).
+const BAD_RELOAD_RATE := 0.015 ## Per second, before skill scaling: reloading on a live angle (a human mistake).
 const INTEL_REACT_RADIUS := 700.0 ## Heard/called-out enemies closer than this get a plan.
 
 var unit: Unit
@@ -213,7 +213,7 @@ func _physics_process(delta: float) -> void:
 	if seen != null:
 		_hidden_t = 0.0
 	elif _target != null and is_instance_valid(_target) and _target.alive and not unit.is_blind() \
-			and _hidden_t + delta < LOST_GRACE and not Game.ab_flag("no_grace"):
+			and _hidden_t + delta < LOST_GRACE and not Game.ab_flag("no_grace") 			and (Game.ab_flag("old_offscreen") or unit.match_node.on_users_screen(unit, _target)):
 		_hidden_t += delta
 		_hidden = true
 		seen = _target
@@ -913,7 +913,7 @@ func _run_plan(delta: float) -> void:
 			else:
 				unit.move_input = Vector2.ZERO
 				if _prefire_left > 0 and unit.aim_dir.dot((_mem_pos - unit.global_position).normalized()) > 0.97 \
-						and m.has_line_of_sight(unit.global_position, _mem_pos):
+						and m.has_line_of_sight(unit.global_position, _mem_pos) and _blind_fire_ok():
 					if unit.try_fire():
 						_prefire_left -= 1
 						if _prefire_left == 0:
@@ -974,7 +974,7 @@ func _run_plan(delta: float) -> void:
 			var sweep := _mem_pos + Vector2.from_angle(_clock * 2.3).orthogonal() * sin(_clock * 3.1) * 30.0
 			_aim_at(sweep, 9.0, delta)
 			var to_s := (sweep - unit.global_position).normalized()
-			if unit.aim_dir.dot(to_s) > 0.985 and unit.bloom < lerpf(7.0, 3.5, unit.data._t("recoil")):
+			if unit.aim_dir.dot(to_s) > 0.985 and unit.bloom < lerpf(7.0, 3.5, unit.data._t("recoil")) and _blind_fire_ok():
 				unit.try_fire()
 			if _plan_timer <= 0.0 or unit.weapon.ammo < unit.weapon.mag_size * 0.25 or not m.utility.blocks(unit.global_position, _mem_pos):
 				_mem_conf *= 0.7
@@ -1306,14 +1306,25 @@ func _run_hold(delta: float) -> void:
 	else:
 		unit.move_input = Vector2.ZERO
 		var low := unit.weapon.ammo < mag * 0.5
-		if unit.reloading or (low and not imminent) or unit.weapon.ammo < mag * 0.2:
-			# Don't reload on a live angle: a step back into cover first.
+		var step := _cover_step(_plan_spot, app)
+		if Game.ab_flag("old_reload") and (unit.reloading or (low and not imminent) or unit.weapon.ammo < mag * 0.2):
 			if not unit.reloading:
 				unit.start_reload()
-			if _cover_step(_plan_spot, app) != Vector2.INF:
+			if step != Vector2.INF:
 				_hold_reload = true
 				stats.hold_cover_reloads += 1
-		elif not unit.reloading and unit.weapon.ammo < mag * 0.7 and randf() < _mistake_p(BAD_RELOAD_RATE) * delta:
+		elif not Game.ab_flag("old_reload") and (unit.reloading or (low and not imminent) or unit.weapon.ammo < mag * 0.2):
+			# Don't reload on a live angle: a step back into cover first. No
+			# cover that close: back away from the angle while it reloads.
+			if not unit.reloading:
+				unit.start_reload()
+			if step != Vector2.INF:
+				_hold_reload = true
+				stats.hold_cover_reloads += 1
+			elif not fully_hidden(unit.global_position, app):
+				_retreat_from(app)
+		elif not unit.reloading and unit.weapon.ammo < mag * 0.7 and (Game.ab_flag("old_reload") or _mem_age() > 2.0) \
+				and randf() < _mistake_p(BAD_RELOAD_RATE) * delta:
 			unit.start_reload() # Reloading right on a live angle.
 			stats.bad_reloads += 1
 	if _plan_timer <= 0.0 and not unit.reloading:
@@ -1355,6 +1366,8 @@ func _want_quiet() -> bool:
 	if _target != null or unit.reloading and _target != null:
 		return false
 	var m = unit.match_node
+	if not Game.ab_flag("old_reload") and m.alive_counts()[1 - unit.side] == 0:
+		return false # Nobody left to hear us.
 	var t: Tactics = m.tactics
 	if t.is_escaping(unit) or t.is_saving(unit) or t.hunting:
 		return false
@@ -1413,8 +1426,23 @@ func _walk_path_to(goal: Vector2, delta: float) -> void:
 
 ## Prefire: coming round to where we last saw someone (a few seconds ago),
 ## fire into the spot the moment the angle opens instead of waiting to see them.
+## Shooting without seeing anyone (prefires, spamming a smoke) only from
+## somewhere the human player could see us: no surprise bullets from off
+## their screen. Bot-vs-bot is unaffected.
+func _blind_fire_ok() -> bool:
+	if Game.ab_flag("old_offscreen") or Game.autoplay:
+		return true
+	var m = unit.match_node
+	var you: Unit = m.user_unit
+	if you == null or not you.alive or you.side == unit.side:
+		return true
+	if you.global_position.distance_to(unit.global_position) > unit.data.sight_range() + 200.0:
+		return true
+	return m.on_users_screen(unit, you)
+
+
 func _prefire_tick() -> void:
-	if Game.ab_flag("old_ai2") or _mem_pos == Vector2.INF:
+	if Game.ab_flag("old_ai2") or _mem_pos == Vector2.INF or not _blind_fire_ok():
 		return
 	var m = unit.match_node
 	var los: bool = m.has_line_of_sight(unit.global_position, _mem_pos)
@@ -1852,7 +1880,15 @@ func _walk_to(delta: float, goal: Vector2, at_goal: bool, action: String, aim_pt
 		else:
 			move = (goal - unit.global_position).normalized()
 	if unit.reloading and action == "" and _clock - _mem_time < 6.0:
-		move = Vector2.ZERO
+		if Game.ab_flag("old_reload"):
+			move = Vector2.ZERO
+		else:
+			var threat := reload_threat()
+			if threat != Vector2.INF and not fully_hidden(unit.global_position, threat):
+				_retreat_from(threat) # Reloading in the open: get out of their sight first.
+				_look_around(delta, unit.move_input, threat, 0.8)
+				return
+			move = Vector2.ZERO
 	# Stay a trade-distance behind the teammate leading our route in.
 	if move != Vector2.ZERO and unit.match_node.tactics.should_wait(unit):
 		move = Vector2.ZERO

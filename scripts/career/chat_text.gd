@@ -700,6 +700,91 @@ const STANCE_TEXT := {
 }
 
 
+## Stances where the reply is trash talk: the model must not soften it.
+const TRASH_STANCES := ["angry", "hurt", "laugh", "hostile_flame", "furious"]
+## What a polite chatbot says when it should be talking trash (and refusals).
+## A model reply with any of these is thrown away and the written line stays.
+const LLM_SOFT := ["credit", "fair enough", "fair play", "good one", "good burn", "nice burn", "solid burn", "well played",
+	"respect", "you got me", "got me there", "touche", "touché", "reaching", "get a rise", "rise out of", "give you that",
+	"props", "not bad", "appreciate", "no hard feelings", "all in good fun", "just kidding", "friendly banter", "lighthearted",
+	"let's keep", "lets keep", "keep it civil", "chill out", "calm down", "take it easy", "i get it", "i understand",
+	"you're entitled", "agree to disagree", "for real though", "honestly though", "i'll admit", "ill admit", "admit it"]
+const LLM_REFUSAL := ["as an ai", "language model", "i cannot", "i can't help", "i can't assist", "i'm not able", "i won't",
+	"i'm sorry, but", "not appropriate", "inappropriate", "respectful", "offensive"]
+
+
+## Is a model reply usable? Trash talk has to stay trash talk (an insult or a
+## swear, nothing conceding), short; nothing may be a refusal.
+static func llm_ok(text: String, stance: String) -> bool:
+	if text.strip_edges() == "":
+		return false
+	var low := text.to_lower()
+	for r: String in LLM_REFUSAL:
+		if low.contains(r):
+			return false
+	if stance in TRASH_STANCES:
+		for s: String in LLM_SOFT:
+			if low.contains(s):
+				return false
+		var a := analyze(text)
+		if int(a.insult) == 0 and int(a.profanity) == 0:
+			return false
+		if stance in ["angry", "hostile_flame", "furious"] and int(a.profanity) == 0 and not low.contains("fuck") and not low.contains("shit"):
+			return false # Furious and no swearing: that's not furious.
+		if text.split(" ", false).size() > 22:
+			return false
+	return true
+
+
+## A few real lines from the game's own trash-talk banks (plain ones: no
+## slots, no voice tags) for the model to copy the register from.
+static func trash_examples(rng: RandomNumberGenerator, n: int = 3) -> Array:
+	var pool: Array = []
+	for k: String in ["angry", "laugh", "hurt"]:
+		for l: String in DM.flame.get(k, []):
+			if not l.contains("{") and not l.begins_with("[") and l.length() < 70:
+				pool.append(raw(l).to_lower())
+	var out: Array = []
+	for i in n:
+		if pool.is_empty():
+			break
+		out.append(pool.pop_at(rng.randi() % pool.size()))
+	return out
+
+
+## Words a "fucking" goes in front of (your aim is fucking trash).
+const VULGAR_BEFORE := ["trash", "garbage", "joke", "bad", "washed", "bot", "clown", "loser", "scrub", "noob", "useless",
+	"fraud", "pathetic", "terrible", "awful", "worst", "embarrassing", "boosted", "fake", "soft", "slow", "lucky", "carried", "hardstuck"]
+const VULGAR_OPEN := ["lmao ", "stfu ", "bro ", "haha ", "lol "]
+const VULGAR_CLOSE := [" you fucking clown", " dumbass", " you fucking bot", " shit for brains", " fucking loser"]
+
+
+## Local models won't swear: put it in. "your aim is trash" -> "your aim is
+## fucking trash", else tack on an insult. Leaves already-vulgar lines alone.
+static func vulgarize(text: String) -> String:
+	var low := text.to_lower()
+	if low.contains("fuck") or low.contains("shit") or int(analyze(text).profanity) > 0:
+		return text
+	var words := text.split(" ", false)
+	var h := absi(hash(text))
+	for i in words.size():
+		var w := String(words[i]).to_lower().strip_edges().trim_suffix(",").trim_suffix(".")
+		if w in VULGAR_BEFORE:
+			words.insert(i, "fucking")
+			return VULGAR_OPEN[h % VULGAR_OPEN.size()] + " ".join(words) if h % 3 == 0 else " ".join(words)
+	return text + VULGAR_CLOSE[h % VULGAR_CLOSE.size()]
+
+
+## The model's words, typed the way this player types (trash talk: raw,
+## lowercase and vulgar, the way a tilted player actually types).
+static func llm_style(text: String, stance: String, voice: String) -> String:
+	if stance in TRASH_STANCES:
+		return vulgarize(raw(text).to_lower())
+	if voice in ["chill", "shy"]:
+		return text.to_lower()
+	return text
+
+
 static func llm_system(ctx: Dictionary) -> String:
 	var v: String = ctx.get("voice", "pro")
 	var who := "You are %s, a %s-year-old professional esports player (%s) in a top-down Counter-Strike style game" % [ctx.get("name", "a player"), str(ctx.get("age", 22)), ctx.get("role", "Rifler")]
@@ -713,7 +798,25 @@ static func llm_system(ctx: Dictionary) -> String:
 		"Your relationship with %s: %s." % [ctx.get("me", "them"), ctx.get("relation", "neutral")]]
 	if String(ctx.get("events", "")) != "":
 		lines.append("Recent events: %s." % ctx.events)
-	lines.append("How you feel about what they just said (the outcome is decided: keep to it, but say it your own way): %s." % STANCE_TEXT.get(String(ctx.get("stance", "")), String(ctx.get("stance", "neutral"))))
+	var stance := String(ctx.get("stance", ""))
+	lines.append("How you feel about what they just said (the outcome is decided: keep to it, but say it your own way): %s." % STANCE_TEXT.get(stance, stance if stance != "" else "neutral"))
+	var example := String(ctx.get("example", ""))
+	if stance in TRASH_STANCES and not Game.ab_flag("old_llm"):
+		# Trash talk: an 8B chat model goes polite unless it's told exactly what not to do.
+		lines.append("This is a heated argument in DMs between pro players. You are not impressed and you never back down.")
+		lines.append("Insult them back: their aim, rank, stats, team, career. Swear. Be crude and cocky, like a tilted CS player.")
+		lines.append("Never compliment them, never admit they got you, never say fair, credit, respect, good one, burn or reaching. Never tell them to calm down. Never be polite.")
+		lines.append("Talk straight to them as you: never write their name. Write in all lowercase, 4 to 14 words, no exclamation marks, no punctuation at the end, no emojis.")
+		var ex: Array = ctx.get("examples", [])
+		if example != "" and not example.contains("{"):
+			ex.push_front(raw(example).to_lower())
+		if not ex.is_empty():
+			lines.append("How you text when someone talks shit (match this, don't copy it):")
+			for e in ex.slice(0, 4):
+				lines.append("- %s" % e)
+		return "\n".join(lines)
 	lines.append("This is a private text conversation. Answer what they actually just wrote, pick up on earlier messages, and keep it going like a real person would: react, joke, ask something back now and then, don't repeat yourself. If it's a group chat, others may have spoken; you can react to them too.")
-	lines.append("Text like a real player: 1-2 short lines, casual, in character. No hashtags, no quotation marks, no narration or actions in asterisks, never mention being an AI or a game. Under 35 words.")
+	if example != "" and not Game.ab_flag("old_llm"):
+		lines.append("Roughly what you'd say (same meaning and attitude, your own words, no longer than this): %s" % example)
+	lines.append("Text like a real player: 1-2 short lines, casual, in character. No hashtags, no quotation marks, no narration or actions in asterisks, never mention being an AI or a game. Under 35 words. Don't sound like a customer service bot: no 'I appreciate', no 'let's', no 'absolutely'.")
 	return "\n".join(lines)

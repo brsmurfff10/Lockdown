@@ -1519,7 +1519,7 @@ func _update_retake(cts: Array[Unit]) -> void:
 			defuse_need = m.DEFUSE_TIME_KIT
 	var ts_alive := _alive(T).size()
 	# Save if it's hopeless.
-	if cts.size() == 1 and ts_alive >= 3 and m.bomb_timer < defuse_need + 8.0:
+	if cts.size() == 1 and ts_alive >= 3 and m.bomb_timer < defuse_need + 8.0 and not save_pointless(CT):
 		var u := cts[0]
 		if ct_state.get(u, "") != "save" and rng.randf() < u.data._t("decision") * 0.7:
 			ct_state[u] = "save"
@@ -1532,6 +1532,17 @@ func _update_retake(cts: Array[Unit]) -> void:
 			if not ct_retake_stage.has(u):
 				ct_retake_stage[u] = arena.site_info[m.bomb_site].retake[0]
 			orders.erase(u)
+	if ts_alive == 0 and _ai4():
+		# Nobody left: the defuser goes straight in, the rest stop where they are.
+		for u in cts:
+			if ct_state.get(u, "") != "retake" or _human(u):
+				continue
+			var o: Dictionary = orders.get(u, {})
+			if u == _defuser():
+				if o.get("action", "") != "defuse":
+					orders.erase(u)
+			elif not o.get("ts_dead", false):
+				orders.erase(u)
 	if not ct_retake_go:
 		var staged := 0
 		for u in cts:
@@ -1606,6 +1617,11 @@ func _ct_order(u: Unit) -> Dictionary:
 				var ho := _order([arena.cell_center(arena.nearest_open(arena.world_to_cell(near)))], m.bomb_pos, "", true)
 				ho["aim"] = _next_post_spot(u)
 				return ho
+			if _alive(T).is_empty() and _ai4():
+				thought[u] = "Ts all dead: someone's on the defuse"
+				var so := _order([u.global_position], m.bomb_pos, "", true)
+				so["ts_dead"] = true
+				return so
 			var c := arena.world_to_cell(m.bomb_pos) + Vector2i(rng.randi_range(-3, 3), rng.randi_range(-3, 3))
 			var spot := arena.cell_center(arena.nearest_open(c))
 			var o := _order(_via_stage(u, stage, spot), m.bomb_pos, "", false)
@@ -1887,6 +1903,15 @@ func _update_rotation_gather(cts: Array[Unit]) -> void:
 # Saving: play for the next round when this one is lost
 # =============================================================================
 
+## Saving only makes sense when there's a next round to buy for. Not on the
+## last round of a half (money resets at the swap), and not when losing this
+## round loses the match.
+func save_pointless(side: int) -> bool:
+	if Game.ab_flag("old_saves_any_round"):
+		return false
+	return m.is_last_round_of_half() or m.rounds_needed(m.team_of_side(1 - side)) <= 1
+
+
 func _update_saves() -> void:
 	var ts := _alive(T)
 	var cts := _alive(CT)
@@ -1900,7 +1925,7 @@ func _update_saves() -> void:
 
 ## Ts can't plant in time, or are hopelessly outnumbered late: keep the guns.
 func _t_save_check(ts: Array[Unit], cts: Array[Unit]) -> void:
-	if saving.has(ts[0]) or m.round_clock < 20.0:
+	if saving.has(ts[0]) or m.round_clock < 20.0 or save_pointless(T):
 		return
 	var from: Vector2 = m.bomb_pos if m.bomb_state == m.Bomb.DROPPED else (m.bomb_carrier.global_position if m.bomb_carrier != null else ts[0].global_position)
 	var speed := ts[0].top_speed() * 0.85
@@ -1930,7 +1955,7 @@ func _t_save_check(ts: Array[Unit], cts: Array[Unit]) -> void:
 
 ## CTs can't reach and defuse in time (or 1vMany with the clock short): save.
 func _ct_save_check(cts: Array[Unit], ts: Array[Unit]) -> void:
-	if saving.has(cts[0]):
+	if saving.has(cts[0]) or save_pointless(CT):
 		return
 	var best := INF
 	for u in cts:

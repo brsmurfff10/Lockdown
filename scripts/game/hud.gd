@@ -94,6 +94,19 @@ func _ready() -> void:
 	_build_replay_bar()
 
 
+## Screen rects (UI units) the HUD currently covers: score plate and player
+## bars, radar, vitals, ammo, controls line. The match uses them for "is that
+## bot actually visible on your screen".
+func covered_rects() -> Array[Rect2]:
+	var out: Array[Rect2] = []
+	for c: Control in [_score_plate, _roster_view, minimap, _vitals_panel, _ammo_panel]:
+		if c != null and c.is_visible_in_tree():
+			out.append(c.get_global_rect())
+	if _hint != null and _hint.visible and _hint.modulate.a > 0.3:
+		out.append(_hint.get_global_rect())
+	return out
+
+
 ## The radar (top left): you, teammates, and enemies as your team calls them.
 var minimap: Minimap
 
@@ -101,7 +114,7 @@ var minimap: Minimap
 func setup_minimap(m) -> void:
 	minimap = Minimap.new()
 	_anchor(minimap, 0, 0, 0, 0)
-	minimap.position = Vector2(20, 96)
+	minimap.position = Vector2(16, 16)
 	_root.add_child(minimap)
 	minimap.setup(m)
 	if _blind_rect.get_parent() != null:
@@ -130,62 +143,77 @@ func _quiet(c: Control) -> void:
 			_quiet(ch)
 
 
+## Minimal score strip, top centre: TEAM  score  timer  score  TEAM on one
+## small dark plate; the side shows in the score colour. Alive players are
+## slim bars either side (see _draw_roster).
+var _score_plate: PanelContainer
+
+
 func _build_scorebar() -> void:
 	var bar := PanelContainer.new()
-	bar.add_theme_stylebox_override("panel", _glass(0.88, 12))
+	bar.add_theme_stylebox_override("panel", UI._box(Color(UI.BG, 0.62), 8, Color(1, 1, 1, 0.06), 1, 12, 3))
 	_anchor(bar, 0.5, 0, 0.5, 0)
-	bar.offset_left = -330
-	bar.offset_right = 330
-	bar.offset_top = 10
+	bar.offset_left = -STRIP_HALF
+	bar.offset_right = STRIP_HALF
+	bar.offset_top = 8
 	bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_root.add_child(bar)
-	var row := UI.hbox(10)
+	_score_plate = bar
+	var row := UI.hbox(8)
 	bar.add_child(row)
 
-	_name_a = UI.label("", 17, UI.TEXT, 700)
+	_name_a = UI.label("", 11, UI.TEXT_DIM, 600)
 	_name_a.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_name_a.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_name_a.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_a.clip_text = true
 	row.add_child(_name_a)
 	_side_a = UI.pill("T", SIDE_COLORS[0])
+	_side_a.visible = false # The score colour shows the side.
 	row.add_child(_side_a)
 	_box_a = PanelContainer.new()
-	_score_a = UI.label("0", 26, UI.TEXT, 700)
+	_score_a = UI.label("0", 22, UI.TEXT, 700)
 	_score_a.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_score_a.custom_minimum_size = Vector2(40, 0)
+	_score_a.custom_minimum_size = Vector2(28, 0)
 	_box_a.add_child(_score_a)
 	row.add_child(_box_a)
 
 	var mid := UI.vbox(0)
-	mid.custom_minimum_size = Vector2(96, 0)
-	_timer = UI.label("", 22, UI.TEXT, 700)
+	mid.custom_minimum_size = Vector2(92, 0)
+	_timer = UI.label("", 16, UI.TEXT, 700)
 	_timer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(_timer)
-	_alive = RichTextLabel.new()
-	_alive.bbcode_enabled = true
-	_alive.fit_content = true
-	_alive.scroll_active = false
-	_alive.add_theme_font_override("normal_font", UI.font(600))
-	_alive.add_theme_font_size_override("normal_font_size", 12)
+	_alive = RichTextLabel.new() # Kept for the API; the bars show who's alive.
+	_alive.visible = false
 	mid.add_child(_alive)
-	_round_info = UI.label("", 10, UI.TEXT_FAINT, 600)
+	_round_info = UI.label("", 8, UI.TEXT_FAINT, 600)
 	_round_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(_round_info)
 	row.add_child(mid)
 
 	_box_b = PanelContainer.new()
-	_score_b = UI.label("0", 26, UI.TEXT, 700)
+	_score_b = UI.label("0", 22, UI.TEXT, 700)
 	_score_b.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_score_b.custom_minimum_size = Vector2(40, 0)
+	_score_b.custom_minimum_size = Vector2(28, 0)
 	_box_b.add_child(_score_b)
 	row.add_child(_box_b)
 	_side_b = UI.pill("CT", SIDE_COLORS[1])
+	_side_b.visible = false
 	row.add_child(_side_b)
-	_name_b = UI.label("", 17, UI.TEXT, 700)
+	_name_b = UI.label("", 11, UI.TEXT_DIM, 600)
+	_name_b.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_name_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_b.clip_text = true
 	row.add_child(_name_b)
 	_quiet(bar)
+
+
+## Text that reads over the map without a panel behind it.
+func _shadowed(l: Control) -> void:
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.75))
+	l.add_theme_constant_override("shadow_offset_x", 1)
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	l.add_theme_constant_override("shadow_outline_size", 3)
 
 
 ## Red edges: a flash when you take damage, and a constant pulse below 50 HP
@@ -278,15 +306,17 @@ func _process(delta: float) -> void:
 	_vignette.modulate.a = 0.0 if _replay_panel != null and _replay_panel.visible else clampf(maxf(pulse, 0.0) + _flash * 0.75, 0.0, 0.92)
 	if _radio != null:
 		_fade_radio(real)
+	var want_hint := 1.0 if _clock < HINT_TIME or (_scoreboard != null and _scoreboard.visible) else 0.0
+	_hint.modulate.a = move_toward(_hint.modulate.a, want_hint, real * 2.0)
 
 
 func _build_roster_view() -> void:
 	_roster_view = Control.new()
 	_anchor(_roster_view, 0.5, 0, 0.5, 0)
-	_roster_view.offset_left = -600
-	_roster_view.offset_right = 600
-	_roster_view.offset_top = 10
-	_roster_view.offset_bottom = 80
+	_roster_view.offset_left = -STRIP_HALF - 5 * (PIP_W + PIP_GAP) - 12
+	_roster_view.offset_right = STRIP_HALF + 5 * (PIP_W + PIP_GAP) + 12
+	_roster_view.offset_top = 8
+	_roster_view.offset_bottom = 8 + PIP_H + 8
 	_roster_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_roster_view.draw.connect(_draw_roster)
 	_root.add_child(_roster_view)
@@ -298,53 +328,36 @@ func set_roster(rows: Array) -> void:
 	_roster_view.queue_redraw()
 
 
-const TILE := 34.0 ## Player square size.
-const TILE_GAP := 6.0
-const BAR_HALF := 336.0 ## Half the score bar width plus a margin.
+const STRIP_HALF := 165.0 ## Half the score plate's width.
+const PIP_W := 7.0 ## One slim bar per player either side of the plate.
+const PIP_H := 30.0
+const PIP_GAP := 4.0
 
 
-## CS-style player squares either side of the score bar: side colour when
-## alive with an HP strip along the bottom, dark and crossed out when dead.
+## One slim bar per player beside the score plate: filled in the side colour
+## by health while alive (full when enemy health is hidden), an empty outline
+## when dead. A dot under yours, a red dot over the bomb carrier.
 func _draw_roster() -> void:
-	var font := UI.font(600)
 	var cx := _roster_view.size.x / 2.0
 	for t in 2:
 		var row: Array = _roster_rows[t]
 		var n := row.size()
 		for i in n:
 			var r: Dictionary = row[i]
-			var x := cx - BAR_HALF - (n - i) * (TILE + TILE_GAP) if t == 0 else cx + BAR_HALF + TILE_GAP + i * (TILE + TILE_GAP)
-			var rect := Rect2(x, 4, TILE, TILE)
+			var x := cx - STRIP_HALF - 8.0 - (n - i) * (PIP_W + PIP_GAP) if t == 0 else cx + STRIP_HALF + 8.0 + PIP_GAP + i * (PIP_W + PIP_GAP)
+			var rect := Rect2(x, 0.0, PIP_W, PIP_H)
 			var col: Color = SIDE_COLORS[int(r.side)]
 			if r.alive:
-				_roster_view.draw_rect(rect, Color(col, 0.85))
-				if bool(r.get("hp_known", true)): # Enemy health is hidden while you play.
-					var hp := clampf(float(r.hp) / Unit.MAX_HEALTH, 0.0, 1.0)
-					var hc := UI.GOOD if hp > 0.5 else (UI.WARN if hp > 0.25 else UI.BAD)
-					_roster_view.draw_rect(Rect2(x, rect.end.y - 5, TILE, 5), Color(0, 0, 0, 0.6))
-					_roster_view.draw_rect(Rect2(x, rect.end.y - 5, TILE * hp, 5), hc)
-				if r.bomb:
-					_roster_view.draw_rect(Rect2(rect.end.x - 9, rect.position.y + 2, 7, 7), Color(0.9, 0.12, 0.12))
+				_roster_view.draw_rect(rect, Color(0, 0, 0, 0.45))
+				var hp := clampf(float(r.hp) / Unit.MAX_HEALTH, 0.0, 1.0) if bool(r.get("hp_known", true)) else 1.0
+				var h := maxf(2.0, PIP_H * hp)
+				_roster_view.draw_rect(Rect2(x, rect.end.y - h, PIP_W, h), Color(col, 0.95) if hp > 0.25 else UI.BAD)
 			else:
-				_roster_view.draw_rect(rect, Color(0.12, 0.13, 0.16, 0.85))
-				_roster_view.draw_line(rect.position + Vector2(8, 8), rect.end - Vector2(8, 8), Color(1, 1, 1, 0.3), 2.0)
-				_roster_view.draw_line(Vector2(rect.end.x - 8, rect.position.y + 8), Vector2(rect.position.x + 8, rect.end.y - 8), Color(1, 1, 1, 0.3), 2.0)
-			var outline := Color(0, 0, 0, 0.7)
-			if r.user:
-				outline = Color(1.0, 0.95, 0.4)
-			elif r.watched:
-				outline = Color(1, 1, 1, 0.9)
-			_roster_view.draw_rect(rect, outline, false, 2.0 if (r.user or r.watched) else 1.0)
-			var name := String(r.name)
-			var size := 10
-			var maxw := TILE + TILE_GAP - 2
-			while name.length() > 2 and font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > maxw:
-				name = name.substr(0, name.length() - 1)
-			var tw := font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-			var tx := x + TILE / 2.0 - tw / 2.0
-			var tc := Color(1, 1, 1, 0.9) if r.alive else Color(1, 1, 1, 0.35)
-			_roster_view.draw_string(font, Vector2(tx + 1, 54), name, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(0, 0, 0, 0.8))
-			_roster_view.draw_string(font, Vector2(tx, 53), name, HORIZONTAL_ALIGNMENT_LEFT, -1, size, tc)
+				_roster_view.draw_rect(rect, Color(1, 1, 1, 0.16), false, 1.0)
+			if r.user or r.watched:
+				_roster_view.draw_rect(Rect2(x, rect.end.y + 3.0, PIP_W, 2.0), Color(1, 1, 1, 0.9) if r.user else Color(1, 1, 1, 0.5))
+			if r.alive and r.bomb:
+				_roster_view.draw_circle(Vector2(x + PIP_W / 2.0, -4.0), 2.5, Color(0.95, 0.2, 0.2))
 
 
 func _build_banner() -> void:
@@ -368,67 +381,82 @@ func _build_banner() -> void:
 	_quiet(_banner_band)
 
 
+## Bottom left, no panel: money, then health with a thin bar and armor.
 func _build_vitals() -> void:
 	_vitals_panel = PanelContainer.new()
-	_vitals_panel.add_theme_stylebox_override("panel", _glass())
+	_vitals_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_anchor(_vitals_panel, 0, 1, 0, 1)
-	_vitals_panel.offset_left = 16
-	_vitals_panel.offset_top = -104
-	_vitals_panel.offset_right = 290
+	_vitals_panel.offset_left = 22
+	_vitals_panel.offset_right = 230
 	_vitals_panel.offset_bottom = -16
 	_vitals_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_root.add_child(_vitals_panel)
-	var v := UI.vbox(4)
+	var v := UI.vbox(0)
 	_vitals_panel.add_child(v)
-	_money = UI.label("$0", 18, UI.GOOD, 700)
+	_money = UI.label("$0", 14, UI.GOOD, 700)
+	_shadowed(_money)
 	v.add_child(_money)
 	var row := UI.hbox(10)
 	v.add_child(row)
-	_hp = UI.label("100", 32, UI.TEXT, 700)
-	_hp.custom_minimum_size = Vector2(64, 0)
+	_hp = UI.label("100", 30, UI.TEXT, 700)
+	_hp.custom_minimum_size = Vector2(52, 0)
+	_shadowed(_hp)
 	row.add_child(_hp)
-	var bars := UI.vbox(4)
+	var bars := UI.vbox(3)
 	bars.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bars.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_hp_bar = ProgressBar.new()
 	_hp_bar.max_value = Unit.MAX_HEALTH
 	_hp_bar.show_percentage = false
-	_hp_bar.custom_minimum_size = Vector2(0, 8)
-	_hp_bar.add_theme_stylebox_override("fill", UI._box(UI.GOOD, 3, Color(0, 0, 0, 0), 0, 0, 0))
+	_hp_bar.custom_minimum_size = Vector2(0, 4)
+	_hp_bar.add_theme_stylebox_override("background", UI._box(Color(0, 0, 0, 0.45), 2, Color(0, 0, 0, 0), 0, 0, 0))
+	_hp_bar.add_theme_stylebox_override("fill", UI._box(UI.GOOD, 2, Color(0, 0, 0, 0), 0, 0, 0))
 	bars.add_child(_hp_bar)
-	var info := UI.hbox(8)
-	_armor = UI.label("", 13, UI.ACCENT2, 600)
+	var info := UI.hbox(10)
+	_armor = UI.label("", 11, UI.ACCENT2, 700)
+	_shadowed(_armor)
 	info.add_child(_armor)
-	_extras = UI.label("", 13, UI.WARN, 600)
+	_extras = UI.label("", 11, UI.TEXT_DIM, 600)
+	_shadowed(_extras)
 	info.add_child(_extras)
 	bars.add_child(info)
 	row.add_child(bars)
 	_quiet(_vitals_panel)
 
 
+## Bottom right, no panel: weapon name, a small picture, big ammo / small mag.
+var _ammo_mag: Label
+
+
 func _build_ammo() -> void:
 	_ammo_panel = PanelContainer.new()
-	_ammo_panel.add_theme_stylebox_override("panel", _glass())
+	_ammo_panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_anchor(_ammo_panel, 1, 1, 1, 1)
-	_ammo_panel.offset_left = -300
-	_ammo_panel.offset_right = -16
-	_ammo_panel.offset_top = -92
+	_ammo_panel.offset_left = -260
+	_ammo_panel.offset_right = -22
 	_ammo_panel.offset_bottom = -16
 	_ammo_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_ammo_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_root.add_child(_ammo_panel)
 	var v := UI.vbox(0)
 	_ammo_panel.add_child(v)
-	_weapon = UI.caption("Pistol", UI.TEXT_DIM)
+	_weapon = UI.label("Pistol", 11, UI.TEXT_DIM, 700)
 	_weapon.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_shadowed(_weapon)
 	v.add_child(_weapon)
-	_ammo = UI.label("12 / 12", 30, UI.TEXT, 700)
-	_ammo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_ammo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var ar := UI.hbox(10)
-	_weapon_pic = _gun_pic(Vector2(110, 38))
+	var ar := UI.hbox(8)
+	ar.alignment = BoxContainer.ALIGNMENT_END
+	_weapon_pic = _gun_pic(Vector2(84, 28))
+	_weapon_pic.modulate = Color(1, 1, 1, 0.8)
 	ar.add_child(_weapon_pic)
+	_ammo = UI.label("12", 30, UI.TEXT, 700)
+	_ammo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_shadowed(_ammo)
 	ar.add_child(_ammo)
+	_ammo_mag = UI.label("", 14, UI.TEXT_DIM, 700)
+	_ammo_mag.size_flags_vertical = Control.SIZE_SHRINK_END
+	_shadowed(_ammo_mag)
+	ar.add_child(_ammo_mag)
 	v.add_child(ar)
 	_quiet(_ammo_panel)
 
@@ -449,7 +477,7 @@ func _build_feed() -> void:
 	_anchor(_feed, 1, 0, 1, 0)
 	_feed.offset_left = -420
 	_feed.offset_right = -16
-	_feed.offset_top = 84
+	_feed.offset_top = 16
 	_feed.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_feed)
 
@@ -476,8 +504,11 @@ func _build_action() -> void:
 	_quiet(_action_box)
 
 
+const HINT_TIME := 40.0 ## Seconds the controls line shows at the start of a match.
+
+
 func _build_hint() -> void:
-	_hint = UI.label("Shift walk   RMB look   R reload   1/2/Q weapons   4 grenades   E plant/defuse   F pick up   G drop   Y ask for bomb   B buy   Tab scores", 11, Color(UI.TEXT_DIM, 0.7))
+	_hint = UI.label("Shift walk   RMB look   R reload   1/2/Q weapons   4 grenades   E plant/defuse   F pick up   G drop   Y ask for bomb   B buy   Tab scores", 10, Color(UI.TEXT_DIM, 0.6))
 	_anchor(_hint, 0, 1, 1, 1)
 	_hint.offset_top = -26
 	_hint.offset_bottom = -6
@@ -768,8 +799,8 @@ func _build_radio() -> void:
 	_anchor(_radio, 0, 1, 0, 1)
 	_radio.offset_left = 18
 	_radio.offset_right = 460
-	_radio.offset_top = -122
-	_radio.offset_bottom = -122
+	_radio.offset_top = -92
+	_radio.offset_bottom = -92
 	_radio.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_radio.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_radio)
@@ -858,7 +889,8 @@ func _build_scoreboard() -> void:
 # =============================================================================
 
 func _side_box(box: PanelContainer, side: int) -> void:
-	box.add_theme_stylebox_override("panel", UI._box(Color(SIDE_COLORS[side], 0.22), 7, SIDE_COLORS[side], 1, 6, 0))
+	box.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	(box.get_child(0) as Label).add_theme_color_override("font_color", SIDE_COLORS[side].lightened(0.1))
 
 
 func _set_pill(p: PanelContainer, text: String, color: Color) -> void:
@@ -918,7 +950,7 @@ func set_vitals(u: Unit, money: int) -> void:
 	if u == null or not u.alive:
 		_hp.text = "-"
 		_hp_bar.value = 0
-		_armor.text = "DEAD  -  spectating"
+		_armor.text = "DEAD"
 		_extras.text = ""
 		_ammo_panel.visible = false
 		return
@@ -928,7 +960,7 @@ func set_vitals(u: Unit, money: int) -> void:
 	var hp_col := UI.GOOD if u.health > 50 else (UI.WARN if u.health > 25 else UI.BAD)
 	_hp.add_theme_color_override("font_color", hp_col)
 	_hp_bar.add_theme_stylebox_override("fill", UI._box(hp_col, 3, Color(0, 0, 0, 0), 0, 0, 0))
-	_armor.text = "ARMOR %d" % ceili(u.armor) if u.armor > 0.0 else "NO ARMOR"
+	_armor.text = ("ARMOR %d" % ceili(u.armor) + (" + HELMET" if u.helmet else "")) if u.armor > 0.0 else "NO ARMOR"
 	_armor.add_theme_color_override("font_color", UI.ACCENT2 if u.armor > 0.0 else UI.TEXT_FAINT)
 	var ex := []
 	if u.has_kit:
@@ -939,8 +971,9 @@ func set_vitals(u: Unit, money: int) -> void:
 		var n := int(u.grenades.get(k, 0))
 		if n > 0:
 			ex.append(Utility.SHORT[k] + ("x%d" % n if n > 1 else ""))
-	_extras.text = "   ".join(ex)
+	_extras.text = "  ".join(ex)
 	_weapon.text = u.weapon.weapon_name.to_upper()
+	_ammo_mag.text = ""
 	_weapon_pic.texture = GunArt.picture(u.weapon.id) if u.held_grenade == "" else GunArt.grenade_picture(u.held_grenade, u.side)
 	if u.knife_out and u.held_grenade == "":
 		_weapon_pic.texture = GunArt.knife_picture()
@@ -961,7 +994,8 @@ func set_vitals(u: Unit, money: int) -> void:
 		_ammo.text = "RELOADING"
 		_ammo.add_theme_color_override("font_color", UI.WARN)
 	else:
-		_ammo.text = "%d / %d" % [u.weapon.ammo, u.weapon.mag_size]
+		_ammo.text = str(u.weapon.ammo)
+		_ammo_mag.text = "/ %d" % u.weapon.mag_size
 		_ammo.add_theme_color_override("font_color", UI.BAD if u.weapon.ammo <= u.weapon.mag_size / 5 else UI.TEXT)
 
 
@@ -978,7 +1012,7 @@ func buy_menu_visible() -> bool:
 
 func _feed_pill(bbcode: String, border: Color) -> void:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", UI._box(Color(UI.BG, 0.78), 6, Color(border, 0.5), 1, 10, 3))
+	p.add_theme_stylebox_override("panel", UI._box(Color(UI.BG, 0.5), 4, Color(border, 0.7) if border != UI.BORDER else Color(0, 0, 0, 0), 1, 8, 2))
 	p.size_flags_horizontal = Control.SIZE_SHRINK_END
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var r := RichTextLabel.new()
@@ -988,7 +1022,7 @@ func _feed_pill(bbcode: String, border: Color) -> void:
 	r.scroll_active = false
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	r.add_theme_font_override("normal_font", UI.font(600))
-	r.add_theme_font_size_override("normal_font_size", 14)
+	r.add_theme_font_size_override("normal_font_size", 13)
 	r.text = bbcode
 	p.add_child(r)
 	_feed.add_child(p)
